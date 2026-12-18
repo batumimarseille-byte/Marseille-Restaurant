@@ -966,6 +966,15 @@ function firstActiveProduct() {
   return state.products.find((product) => product.active);
 }
 
+function formatQuantityInput(value) {
+  if (value === "" || value == null) return "";
+  return String(value).replace(".", ",");
+}
+
+function parseQuantityInput(value) {
+  return Number(String(value ?? "").trim().replace(/\s/g, "").replace(",", "."));
+}
+
 function positiveNumber(value) {
   const number = Number(value);
   return Number.isFinite(number) && number > 0;
@@ -2385,7 +2394,7 @@ function bindMenuRecipeForm() {
     const ingredients = [...recipeForm.querySelectorAll("[data-recipe-ingredient]")]
       .map((row) => ({
         productId: Number(row.querySelector('[name="ingredient-product"]').value),
-        quantity: Number(row.querySelector('[name="ingredient-quantity"]').value),
+        quantity: parseQuantityInput(row.querySelector('[name="ingredient-quantity"]').value),
       }))
       .filter((ingredient) => productById(ingredient.productId) && positiveNumber(ingredient.quantity));
     const duplicate = state.recipes.find((recipe) => Number(recipe.menuItemId) === menuItemId && recipe.id !== recipeId);
@@ -2626,7 +2635,7 @@ function recipeIngredientRow(ingredient = {}) {
         <option value="">Choose product</option>
         ${productOptions(ingredient.productId || "")}
       </select>
-      <input name="ingredient-quantity" data-recipe-quantity type="number" min="0" step="0.001" required value="${ingredient.quantity ?? ""}" placeholder="Quantity${unit ? `, ${unit}` : ""}" />
+      <input name="ingredient-quantity" data-recipe-quantity type="text" inputmode="decimal" autocomplete="off" required value="${formatQuantityInput(ingredient.quantity ?? "")}" placeholder="Quantity${unit ? `, ${unit}` : ""}" />
       <span class="recipe-unit" data-recipe-unit>${unit}</span>
       <button class="small-button icon-only recipe-remove-button" type="button" data-remove-recipe-ingredient aria-label="Remove ingredient" title="Remove ingredient">${icon("x")}</button>
     </div>
@@ -2899,6 +2908,16 @@ function bindRecipeIngredientRow(row) {
     quantity.placeholder = `Quantity${productUnit ? `, ${productUnit}` : ""}`;
   };
   select?.addEventListener("change", updateUnit);
+  quantity?.addEventListener("beforeinput", (event) => {
+    if (event.inputType !== "insertText" || event.data !== "0") return;
+    const start = quantity.selectionStart ?? 0;
+    const end = quantity.selectionEnd ?? start;
+    const next = quantity.value.slice(0, start) + "0" + quantity.value.slice(end);
+    if (next !== "0") return;
+    event.preventDefault();
+    quantity.value = "0,";
+    quantity.setSelectionRange(2, 2);
+  });
   row.querySelector("[data-remove-recipe-ingredient]")?.addEventListener("click", () => {
     const recipeList = row.parentElement;
     if (recipeList.children.length === 1) {
