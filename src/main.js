@@ -339,6 +339,18 @@ const georgianTranslations = {
   "Expected closing": "მოსალოდნელი ნაშთი",
   "Actual count": "ფაქტობრივი ნაშთი",
   "Difference": "სხვაობა",
+  "Count source": "დათვლის წყარო",
+  "Last inventory": "ბოლო ინვენტარიზაცია",
+  "Inventory draft": "ინვენტარიზაციის დრაფტი",
+  "Enter the count here": "დათვლა აქ",
+  "Left the warehouse": "საწყობიდან გავიდა",
+  "By recipes": "რეცეპტებით",
+  "Shelf numbers come from the inventory, so they are not entered again.": "თაროს რაოდენობა ინვენტარიზაციიდან მოდის და თავიდან აღარ იწერება.",
+  "Nothing has left the warehouse, and the recipes show no usage yet.": "საწყობიდან არაფერი გასულა და რეცეპტებითაც ხარჯი ჯერ არ ჩანს.",
+  "Stock already matches this inventory. This table compares the warehouse with the recipes and does not change stock again.": "ნაშთი უკვე ემთხვევა ამ ინვენტარიზაციას. ცხრილი ადარებს საწყობს და რეცეპტებს და ნაშთს თავიდან არ ცვლის.",
+  "These shelf numbers are the inventory draft. Confirming writes them once.": "ეს რაოდენობა ინვენტარიზაციის დრაფტია. დადასტურება ერთხელ ჩაწერს.",
+  "Warehouse and recipes": "საწყობი და რეცეპტები",
+  "No sales entered. Add what was sold to compare it with the inventory.": "გაყიდვები არ არის. დაამატეთ გაყიდული, რომ შეადაროთ ინვენტარიზაციას.",
   "Comment": "კომენტარი",
   "Save draft": "შენახვა",
   "Confirm monthly check": "თვიური შემოწმების დადასტურება",
@@ -611,6 +623,9 @@ function cloudRowsToState(products, suppliers, movements, appStates) {
     reconciliationDraft: stateByKey.reconciliation_draft && typeof stateByKey.reconciliation_draft === "object"
       ? stateByKey.reconciliation_draft
       : { date: "", actuals: {}, comments: {} },
+    lastInventory: stateByKey.last_inventory && typeof stateByKey.last_inventory === "object"
+      ? stateByKey.last_inventory
+      : null,
   });
 }
 
@@ -619,7 +634,7 @@ async function readCloudState() {
     supabase.from("products").select("*").order("id"),
     supabase.from("suppliers").select("*").order("id"),
     supabase.from("stock_movements").select("*").order("id"),
-    supabase.from("app_state").select("key,value").in("key", ["inventory_draft", "menu_items", "recipes", "sales_imports", "reconciliation_draft"]),
+    supabase.from("app_state").select("key,value").in("key", ["inventory_draft", "menu_items", "recipes", "sales_imports", "reconciliation_draft", "last_inventory"]),
   ]);
 
   const error = productsResult.error || suppliersResult.error || movementsResult.error || appStateResult.error;
@@ -692,6 +707,7 @@ async function writeCloudState() {
       { key: "recipes", value: state.recipes || [] },
       { key: "sales_imports", value: state.salesImports || [] },
       { key: "reconciliation_draft", value: state.reconciliationDraft || { date: "", actuals: {}, comments: {} } },
+      { key: "last_inventory", value: state.lastInventory || null },
     ]);
   if (error) throw error;
 }
@@ -2097,6 +2113,24 @@ function collectInventoryDraft(form) {
   };
 }
 
+function inventorySnapshotFromDraft(draft) {
+  const items = {};
+  state.products.filter((product) => product.active).forEach((product) => {
+    const draftItem = draft.items?.[String(product.id)] || {};
+    const systemStock = stockFor(product.id);
+    items[String(product.id)] = {
+      actual: Number(draftItem.actual ?? systemStock),
+      systemStock,
+      comment: draftItem.comment || "",
+    };
+  });
+  return {
+    date: draft.date || today(),
+    savedAt: new Date().toISOString(),
+    items,
+  };
+}
+
 function inventorySummary(draft = state.inventoryDraft) {
   const items = draft?.items || {};
   return state.products
@@ -2575,6 +2609,97 @@ function expectedClosingFor(product, summary) {
   return roundStock(stockFor(product.id) - (summary.consumption.get(product.id) || 0));
 }
 
+function monthlyCountSources() {
+  const sources = [];
+  if (state.lastInventory?.items && Object.keys(state.lastInventory.items).length) {
+    sources.push({
+      id: "last",
+      label: `${translateText("Last inventory")}, ${formatDate(state.lastInventory.date)}`,
+    });
+  }
+  if (Object.keys(state.inventoryDraft?.items || {}).length) {
+    sources.push({
+      id: "draft",
+      label: `${translateText("Inventory draft")}, ${formatDate(state.inventoryDraft.date || today())}`,
+    });
+  }
+  sources.push({ id: "manual", label: translateText("Enter the count here") });
+  return sources;
+}
+
+function selectedCountSource(preferred) {
+  const sources = monthlyCountSources();
+  return sources.some((source) => source.id === preferred) ? preferred : sources[0].id;
+}
+
+function inventoryCountFor(productId, source) {
+  if (source === "last") {
+    const item = state.lastInventory?.items?.[String(productId)];
+    if (!item || item.actual === "" || item.actual == null) return null;
+    return {
+      actual: Number(item.actual),
+      systemStock: Number(item.systemStock),
+      comment: item.comment || "",
+    };
+  }
+  if (source === "draft") {
+    const item = state.inventoryDraft?.items?.[String(productId)];
+    if (!item || item.actual === "" || item.actual == null) return null;
+    return {
+      actual: Number(item.actual),
+      systemStock: stockFor(productId),
+      comment: item.comment || "",
+    };
+  }
+  return null;
+}
+
+function warehouseUsageFor(productId, source) {
+  const count = inventoryCountFor(productId, source);
+  if (!count || !Number.isFinite(count.actual) || !Number.isFinite(count.systemStock)) return null;
+  return roundStock(count.systemStock - count.actual);
+}
+
+function monthlyComparisonRows(summary, source) {
+  const rows = state.products
+    .filter((product) => product.active)
+    .map((product) => {
+      const warehouse = warehouseUsageFor(product.id, source);
+      const recipes = roundStock(summary.consumption.get(product.id) || 0);
+      const gap = warehouse == null ? null : roundStock(warehouse - recipes);
+      return { product, warehouse, recipes, gap };
+    })
+    .filter((row) => row.recipes !== 0 || (row.warehouse != null && row.warehouse !== 0));
+
+  if (!rows.length) {
+    return `<tr><td colspan="4"><p class="empty-state">Nothing has left the warehouse, and the recipes show no usage yet.</p></td></tr>`;
+  }
+
+  return rows.map(({ product, warehouse, recipes, gap }) => `
+    <tr>
+      <td><strong>${product.name}</strong><span class="table-unit">${product.unit}</span></td>
+      <td class="numeric">${warehouse == null ? "-" : warehouse}</td>
+      <td class="numeric" data-recipe-usage="${product.id}">${recipes}</td>
+      <td class="numeric ${gap ? "danger-text" : ""}" data-usage-gap="${product.id}">${gap == null ? "-" : gap}</td>
+    </tr>
+  `).join("");
+}
+
+function countsForMonthlyCheck(draft) {
+  const source = selectedCountSource(draft.countSource);
+  if (source === "manual") {
+    return { source, actuals: draft.actuals, comments: draft.comments };
+  }
+  const actuals = {};
+  const comments = {};
+  state.products.filter((product) => product.active).forEach((product) => {
+    const count = inventoryCountFor(product.id, source);
+    actuals[String(product.id)] = count ? String(count.actual) : "";
+    comments[String(product.id)] = count?.comment || "";
+  });
+  return { source, actuals, comments };
+}
+
 function monthlySalesSummary(sales = []) {
   const result = {
     salesLines: 0,
@@ -2692,6 +2817,9 @@ function renderReconciliation() {
   const draft = state.reconciliationDraft || { date: "", actuals: {}, comments: {} };
   const sales = Array.isArray(draft.sales) ? draft.sales : [];
   const summary = monthlySalesSummary(sales);
+  const sources = monthlyCountSources();
+  const countSource = selectedCountSource(draft.countSource);
+  const usesInventory = countSource !== "manual";
 
   return `
     <div class="reconciliation-layout">
@@ -2700,7 +2828,7 @@ function renderReconciliation() {
           <div>
             <p class="eyebrow">Monthly check</p>
             <h3>Close the month accurately</h3>
-            <p class="section-description">Add the sold menu items manually, then enter the physical shelf count. Recipes calculate the expected closing stock; nothing changes until you confirm.</p>
+            <p class="section-description">Add the sold menu items once. The shelf count comes from inventory, and the table compares what left the warehouse with what the recipes use.</p>
           </div>
           ${sales.length ? badge("Draft open", "warning") : badge("Ready to count", "neutral")}
         </div>
@@ -2742,45 +2870,63 @@ function renderReconciliation() {
                 </div>
               </div>
             ` : `<p class="reconciliation-success">All added menu items are configured.</p>`}
-          ` : `<p class="field-hint monthly-sales-empty">No sales entered. You can still confirm a physical count without adding sales.</p>`}
+          ` : `<p class="field-hint monthly-sales-empty">No sales entered. Add what was sold to compare it with the inventory.</p>`}
           <div class="reconciliation-count-heading">
             <p class="eyebrow">Step 2</p>
-            <h3>Physical count</h3>
-            <p class="section-description">Expected closing includes current stock movements and the menu items added above. Enter the real shelf count for every product.</p>
+            <h3>${usesInventory ? "Warehouse and recipes" : "Physical count"}</h3>
+            <p class="section-description">${usesInventory
+              ? "Shelf numbers come from the inventory, so they are not entered again."
+              : "Expected closing includes current stock movements and the menu items added above. Enter the real shelf count for every product."}</p>
           </div>
             <div class="reconciliation-date-row">
               <label>
-                Count date
-                <input type="date" name="date" value="${draft.date || today()}" required />
+                Count source
+                <select name="count-source" id="monthly-count-source">
+                  ${sources.map((source) => `<option value="${source.id}" ${countSource === source.id ? "selected" : ""}>${source.label}</option>`).join("")}
+                </select>
               </label>
-              <span>Manual monthly check</span>
+              ${usesInventory ? "" : `
+                <label>
+                  Count date
+                  <input type="date" name="date" value="${draft.date || today()}" required />
+                </label>
+              `}
             </div>
+            ${countSource === "last" ? `<p class="field-hint">Stock already matches this inventory. This table compares the warehouse with the recipes and does not change stock again.</p>` : ""}
+            ${countSource === "draft" ? `<p class="field-hint">These shelf numbers are the inventory draft. Confirming writes them once.</p>` : ""}
             <div class="table-scroll reconciliation-table-scroll">
               <table>
-                <thead><tr><th>Product</th><th class="numeric">Expected closing</th><th class="numeric">Actual count</th><th class="numeric">Difference</th><th>Comment</th></tr></thead>
-                <tbody>
-                  ${activeProducts.map((product) => {
-                    const expected = expectedClosingFor(product, summary);
-                    const countDraft = reconciliationDraftFor(product.id);
-                    const actualValue = countDraft.actual;
-                    const hasActual = actualValue !== "" && actualValue !== null && actualValue !== undefined;
-                    const difference = hasActual ? roundStock(Number(actualValue) - expected) : null;
-                    return `
-                      <tr data-reconciliation-row="${product.id}">
-                        <td><strong>${product.name}</strong><span class="table-unit">${product.unit}</span></td>
-                        <td class="numeric" data-reconciliation-expected="${product.id}">${expected}</td>
-                        <td class="numeric"><input class="table-input numeric" name="actual-${product.id}" type="number" min="0" step="0.001" value="${actualValue}" placeholder="Count" required /></td>
-                        <td class="numeric ${difference && difference !== 0 ? "danger-text" : ""}" data-reconciliation-difference="${product.id}">${difference ?? "-"}</td>
-                        <td><input class="table-input comment-input" name="comment-${product.id}" value="${countDraft.comment}" placeholder="Optional" /></td>
-                      </tr>
-                    `;
-                  }).join("")}
-                </tbody>
+                ${usesInventory ? `
+                  <thead><tr><th>Product</th><th class="numeric">Left the warehouse</th><th class="numeric">By recipes</th><th class="numeric">Difference</th></tr></thead>
+                  <tbody id="monthly-comparison-body">
+                    ${monthlyComparisonRows(summary, countSource)}
+                  </tbody>
+                ` : `
+                  <thead><tr><th>Product</th><th class="numeric">Expected closing</th><th class="numeric">Actual count</th><th class="numeric">Difference</th><th>Comment</th></tr></thead>
+                  <tbody>
+                    ${activeProducts.map((product) => {
+                      const expected = expectedClosingFor(product, summary);
+                      const countDraft = reconciliationDraftFor(product.id);
+                      const actualValue = countDraft.actual;
+                      const hasActual = actualValue !== "" && actualValue !== null && actualValue !== undefined;
+                      const difference = hasActual ? roundStock(Number(actualValue) - expected) : null;
+                      return `
+                        <tr data-reconciliation-row="${product.id}">
+                          <td><strong>${product.name}</strong><span class="table-unit">${product.unit}</span></td>
+                          <td class="numeric" data-reconciliation-expected="${product.id}">${expected}</td>
+                          <td class="numeric"><input class="table-input numeric" name="actual-${product.id}" type="number" min="0" step="0.001" value="${actualValue}" placeholder="Count" required /></td>
+                          <td class="numeric ${difference && difference !== 0 ? "danger-text" : ""}" data-reconciliation-difference="${product.id}">${difference ?? "-"}</td>
+                          <td><input class="table-input comment-input" name="comment-${product.id}" value="${countDraft.comment}" placeholder="Optional" /></td>
+                        </tr>
+                      `;
+                    }).join("")}
+                  </tbody>
+                `}
               </table>
             </div>
             <div class="panel-footer reconciliation-footer">
               <button class="ghost-button" id="save-reconciliation-draft" type="button">${icon("file")}Save draft</button>
-              <button class="primary-button" type="submit">${icon("check")}Confirm monthly check</button>
+              ${countSource === "last" ? "" : `<button class="primary-button" type="submit">${icon("check")}Confirm monthly check</button>`}
             </div>
         </form>
       </article>
@@ -2792,14 +2938,22 @@ function collectReconciliationDraft(form) {
   const actuals = {};
   const comments = {};
   state.products.filter((product) => product.active).forEach((product) => {
-    actuals[String(product.id)] = form[`actual-${product.id}`].value;
-    comments[String(product.id)] = form[`comment-${product.id}`].value.trim();
+    const actualField = form[`actual-${product.id}`];
+    const commentField = form[`comment-${product.id}`];
+    actuals[String(product.id)] = actualField ? actualField.value : "";
+    comments[String(product.id)] = commentField ? commentField.value.trim() : "";
   });
   const sales = [...form.querySelectorAll("[data-monthly-sale-row]")].map((row) => ({
     menuItemId: Number(row.querySelector('select')?.value || 0),
     quantity: row.querySelector('input[type="number"]')?.value || "",
   }));
-  return { date: form.date.value || today(), actuals, comments, sales };
+  return {
+    date: form.date?.value || state.inventoryDraft?.date || state.lastInventory?.date || today(),
+    actuals,
+    comments,
+    sales,
+    countSource: form["count-source"]?.value || "",
+  };
 }
 
 function bindReconciliation() {
@@ -2808,11 +2962,20 @@ function bindReconciliation() {
   const recalculate = () => {
     const currentDraft = collectReconciliationDraft(reconciliationForm);
     const summary = monthlySalesSummary(currentDraft.sales);
+    const source = selectedCountSource(currentDraft.countSource);
+    const comparisonBody = reconciliationForm.querySelector("#monthly-comparison-body");
+    if (comparisonBody && source !== "manual") {
+      comparisonBody.innerHTML = monthlyComparisonRows(summary, source);
+      return;
+    }
     state.products.filter((product) => product.active).forEach((product) => {
-      const rawActual = reconciliationForm[`actual-${product.id}`].value;
+      const actualField = reconciliationForm[`actual-${product.id}`];
+      if (!actualField) return;
+      const rawActual = actualField.value;
       const expected = expectedClosingFor(product, summary);
       const differenceCell = reconciliationForm.querySelector(`[data-reconciliation-difference="${product.id}"]`);
       const expectedCell = reconciliationForm.querySelector(`[data-reconciliation-expected="${product.id}"]`);
+      if (!differenceCell || !expectedCell) return;
       expectedCell.textContent = expected;
       if (rawActual === "") {
         differenceCell.textContent = "-";
@@ -2824,6 +2987,11 @@ function bindReconciliation() {
       differenceCell.classList.toggle("danger-text", difference !== 0);
     });
   };
+  reconciliationForm.querySelector("#monthly-count-source")?.addEventListener("change", () => {
+    state.reconciliationDraft = collectReconciliationDraft(reconciliationForm);
+    notice = "";
+    renderShell();
+  });
   reconciliationForm.querySelectorAll('input[type="number"], [data-monthly-sale-row] select').forEach((input) => input.addEventListener("input", recalculate));
   reconciliationForm.querySelectorAll("[data-monthly-sale-row] select").forEach((select) => select.addEventListener("change", recalculate));
   reconciliationForm.querySelector("#add-monthly-sale")?.addEventListener("click", () => {
@@ -2846,7 +3014,9 @@ function bindReconciliation() {
   reconciliationForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const draft = collectReconciliationDraft(reconciliationForm);
-    const missingCount = state.products.filter((product) => product.active).filter((product) => draft.actuals[String(product.id)] === "").length;
+    const counted = countsForMonthlyCheck(draft);
+    if (counted.source === "last") return;
+    const missingCount = state.products.filter((product) => product.active).filter((product) => counted.actuals[String(product.id)] === "").length;
     if (missingCount) {
       showNotice(`Enter the physical count for all products. ${missingCount} still need a count.`);
       return;
@@ -2863,7 +3033,7 @@ function bindReconciliation() {
     }
     const hasInvalidActual = state.products
       .filter((product) => product.active)
-      .some((product) => !nonNegativeNumber(draft.actuals[String(product.id)]));
+      .some((product) => !nonNegativeNumber(counted.actuals[String(product.id)]));
     if (hasInvalidActual) {
       showNotice("Physical stock must be zero or a positive number.");
       return;
@@ -2871,11 +3041,16 @@ function bindReconciliation() {
     const adjustments = state.products.filter((product) => product.active).map((product) => ({
       product,
       expected: expectedClosingFor(product, finalSummary),
-      actual: Number(draft.actuals[String(product.id)]),
-      comment: draft.comments[String(product.id)],
+      actual: Number(counted.actuals[String(product.id)]),
+      comment: counted.comments[String(product.id)],
     })).filter((item) => roundStock(item.actual - item.expected) !== 0);
     const confirmed = confirm(`Confirm this monthly check? Menu sales will create ${finalSummary.consumption.size} usage entries and ${adjustments.length} stock adjustment(s). This cannot be undone automatically.`);
     if (!confirmed) return;
+
+    if (counted.source === "draft") {
+      state.lastInventory = inventorySnapshotFromDraft(state.inventoryDraft);
+      state.inventoryDraft = { date: "", items: {} };
+    }
 
     finalSummary.consumption.forEach((quantity, productId) => {
       const product = productById(productId);
@@ -3443,6 +3618,7 @@ function bindInventory() {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const draft = collectInventoryDraft(form);
+    const snapshot = inventorySnapshotFromDraft(draft);
     const date = draft.date;
     const adjustments = state.products
       .filter((product) => product.active)
@@ -3454,6 +3630,7 @@ function bindInventory() {
       .filter((item) => item.diff !== 0);
 
     if (!adjustments.length) {
+      state.lastInventory = snapshot;
       state.inventoryDraft = { date: "", items: {} };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       saveState("Inventory checked. No stock differences found.");
@@ -3464,6 +3641,7 @@ function bindInventory() {
       return;
     }
 
+    state.lastInventory = snapshot;
     adjustments.forEach(({ product, diff, comment }) => {
       state.movements.push({
         id: nextId(state.movements),
