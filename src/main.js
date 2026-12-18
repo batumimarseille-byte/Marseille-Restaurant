@@ -221,6 +221,7 @@ const georgianTranslations = {
   "Current stock": "მიმდინარე ნაშთი",
   "Action": "მოქმედება",
   "No products match these filters.": "პროდუქტები ამ ფილტრებს არ შეესაბამება.",
+  "No matches": "არაფერი მოიძებნა",
   "Editing item": "პროდუქტის რედაქტირება",
   "New item": "ახალი პროდუქტი",
   "Edit product": "პროდუქტის რედაქტირება",
@@ -1235,8 +1236,18 @@ function bindSelectBlur() {
 function closeOpenSelectControl() {
   if (!openSelectControl) return;
   openSelectControl.control.classList.remove("is-open");
+  openSelectControl.trigger?.setAttribute("aria-expanded", "false");
   openSelectControl.menu.remove();
+  openSelectControl.onClose?.();
   openSelectControl = null;
+}
+
+function scrollSelectOptionIntoView(menu, optionButton) {
+  if (!menu || !optionButton) return;
+  const top = optionButton.offsetTop;
+  const bottom = top + optionButton.offsetHeight;
+  if (top < menu.scrollTop) menu.scrollTop = top;
+  else if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight;
 }
 
 function positionOpenSelectControl() {
@@ -1288,9 +1299,13 @@ function enhanceSelects(root = document) {
     trigger.type = "button";
     trigger.className = "select-trigger";
     trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.setAttribute("aria-autocomplete", "list");
     trigger.setAttribute("aria-label", selectLabel(select));
     trigger.innerHTML = `<span class="select-trigger-value"></span><span class="select-trigger-chevron" aria-hidden="true"></span>`;
     control.append(trigger);
+
+    let searchQuery = "";
 
     const syncTrigger = () => {
       const selectedOption = select.options[select.selectedIndex];
@@ -1298,53 +1313,172 @@ function enhanceSelects(root = document) {
       trigger.querySelector(".select-trigger-value").textContent = selectedOption?.textContent || "Choose option";
       trigger.classList.toggle("is-placeholder", isPlaceholder);
       trigger.disabled = select.disabled;
-      trigger.setAttribute("aria-expanded", "false");
     };
 
-    const openMenu = () => {
-      if (select.disabled) return;
-      if (openSelectControl?.control === control) {
-        closeOpenSelectControl();
+    const optionMatches = (option, query) => {
+      if (!query) return true;
+      if (option.disabled || !option.value) return false;
+      return option.textContent.toLocaleLowerCase().includes(query);
+    };
+
+    const matchingOption = (query) => {
+      const options = [...select.options];
+      const current = options.find((option) => option.value === select.value);
+      if (current && optionMatches(current, query)) return current;
+      return options.find((option) => optionMatches(option, query)) || null;
+    };
+
+    const fillMenu = (menu) => {
+      const query = searchQuery.trim().toLocaleLowerCase();
+      menu.replaceChildren();
+      if (searchQuery) {
+        const queryRow = document.createElement("div");
+        queryRow.className = "select-dropdown-query";
+        queryRow.dataset.noTranslate = "true";
+        queryRow.textContent = searchQuery;
+        menu.append(queryRow);
+      }
+      const options = [...select.options].filter((option) => optionMatches(option, query));
+      if (!options.length) {
+        const empty = document.createElement("div");
+        empty.className = "select-dropdown-empty";
+        empty.textContent = translateText("No matches");
+        menu.append(empty);
         return;
       }
-      closeOpenSelectControl();
-
-      const menu = document.createElement("div");
-      menu.className = "select-dropdown";
-      menu.setAttribute("role", "listbox");
-      menu.setAttribute("aria-label", selectLabel(select));
-      [...select.options].forEach((option) => {
+      options.forEach((option) => {
         const optionButton = document.createElement("button");
         optionButton.type = "button";
         optionButton.className = "select-dropdown-option";
         optionButton.textContent = option.textContent;
         optionButton.disabled = option.disabled;
+        optionButton.tabIndex = -1;
         optionButton.dataset.value = option.value;
         optionButton.setAttribute("role", "option");
-        optionButton.setAttribute("aria-selected", String(option.selected));
-        optionButton.classList.toggle("is-selected", option.selected);
+        const selected = option.value === select.value;
+        optionButton.setAttribute("aria-selected", String(selected));
+        optionButton.classList.toggle("is-selected", selected);
         optionButton.addEventListener("click", () => {
           if (option.disabled) return;
+          searchQuery = "";
           select.value = option.value;
           closeOpenSelectControl();
           select.dispatchEvent(new Event("change", { bubbles: true }));
         });
         menu.append(optionButton);
       });
-
-      document.body.append(menu);
-      control.classList.add("is-open");
-      trigger.setAttribute("aria-expanded", "true");
-      openSelectControl = { control, trigger, menu };
-      positionOpenSelectControl();
     };
 
-    trigger.addEventListener("click", openMenu);
-    trigger.addEventListener("keydown", (event) => {
-      if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
-        event.preventDefault();
-        openMenu();
+    const openMenu = ({ toggle = false } = {}) => {
+      if (select.disabled) return;
+      if (toggle && openSelectControl?.control === control) {
+        closeOpenSelectControl();
+        return;
       }
+      if (openSelectControl?.control !== control) {
+        closeOpenSelectControl();
+        const menu = document.createElement("div");
+        menu.className = "select-dropdown";
+        menu.setAttribute("role", "listbox");
+        menu.setAttribute("aria-label", selectLabel(select));
+        document.body.append(menu);
+        control.classList.add("is-open");
+        trigger.setAttribute("aria-expanded", "true");
+        openSelectControl = {
+          control,
+          trigger,
+          menu,
+          onClose: () => {
+            searchQuery = "";
+          },
+        };
+      }
+      fillMenu(openSelectControl.menu);
+      positionOpenSelectControl();
+      scrollSelectOptionIntoView(
+        openSelectControl.menu,
+        openSelectControl.menu.querySelector(".select-dropdown-option.is-selected"),
+      );
+      if (document.activeElement !== trigger) trigger.focus({ preventScroll: true });
+    };
+
+    const applySearch = () => {
+      const query = searchQuery.trim().toLocaleLowerCase();
+      if (query) {
+        const match = matchingOption(query);
+        if (match && select.value !== match.value) {
+          select.value = match.value;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      }
+      openMenu();
+    };
+
+    const moveSelection = (delta) => {
+      const buttons = [...openSelectControl.menu.querySelectorAll(".select-dropdown-option:not(:disabled)")];
+      if (!buttons.length) return;
+      const current = buttons.findIndex((button) => button.dataset.value === select.value);
+      const index = current < 0
+        ? (delta > 0 ? 0 : buttons.length - 1)
+        : (current + delta + buttons.length) % buttons.length;
+      const next = buttons[index];
+      if (select.value !== next.dataset.value) {
+        select.value = next.dataset.value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      buttons.forEach((button) => {
+        const selected = button === next;
+        button.classList.toggle("is-selected", selected);
+        button.setAttribute("aria-selected", String(selected));
+      });
+      scrollSelectOptionIntoView(openSelectControl.menu, next);
+    };
+
+    trigger.addEventListener("click", () => {
+      searchQuery = "";
+      openMenu({ toggle: true });
+    });
+    trigger.addEventListener("keydown", (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+      const menuOpen = openSelectControl?.control === control;
+
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (!menuOpen) {
+          searchQuery = "";
+          openMenu();
+          return;
+        }
+        moveSelection(event.key === "ArrowDown" ? 1 : -1);
+        return;
+      }
+
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (!menuOpen) openMenu();
+        else closeOpenSelectControl();
+        return;
+      }
+
+      if (event.key === "Backspace") {
+        if (!searchQuery) return;
+        event.preventDefault();
+        searchQuery = searchQuery.slice(0, -1);
+        applySearch();
+        return;
+      }
+
+      if (event.key === " " && !searchQuery.trim()) {
+        event.preventDefault();
+        searchQuery = "";
+        openMenu({ toggle: true });
+        return;
+      }
+
+      if (event.key.length !== 1) return;
+      event.preventDefault();
+      searchQuery += event.key;
+      applySearch();
     });
     select.addEventListener("change", syncTrigger);
     syncTrigger();
@@ -2191,10 +2325,12 @@ function bindMenuRecipeForm() {
   const recipeForm = document.querySelector("#menu-recipe-form");
   if (!recipeForm) return;
 
-  recipeForm.querySelector("#add-recipe-ingredient")?.addEventListener("click", () => {
+    recipeForm.querySelector("#add-recipe-ingredient")?.addEventListener("click", () => {
     const recipeList = recipeForm.querySelector("#recipe-ingredient-list");
     recipeList.insertAdjacentHTML("beforeend", recipeIngredientRow());
-    bindRecipeIngredientRow(recipeList.lastElementChild);
+    const row = recipeList.lastElementChild;
+    bindRecipeIngredientRow(row);
+    enhanceSelects(row);
   });
   recipeForm.querySelectorAll("[data-recipe-ingredient]").forEach((row) => bindRecipeIngredientRow(row));
 

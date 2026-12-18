@@ -2058,6 +2058,19 @@ select {
   color: var(--text-soft);
 }
 
+.select-dropdown-query {
+  padding: 6px 9px 4px;
+  color: var(--text-soft);
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.select-dropdown-empty {
+  padding: 8px 9px;
+  color: var(--text-soft);
+  font-size: 0.86rem;
+}
+
 select:invalid,
 select:has(option[value=""]:checked) {
   color: var(--text-soft);
