@@ -2426,6 +2426,10 @@ input[readonly]:hover {
   display: none;
 }
 
+.inventory-print-sheet {
+  display: none;
+}
+
 .local-data-panel {
   display: grid;
   gap: 10px;
@@ -2843,6 +2847,38 @@ input[readonly]:hover {
     display: block;
     color: #536a80;
     font-size: 13px;
+  }
+
+  .inventory-form .panel-header,
+  .inventory-form .inventory-summary,
+  .inventory-form .table-scroll,
+  .inventory-form .panel-footer {
+    display: none !important;
+  }
+
+  .inventory-print-sheet {
+    display: block;
+  }
+
+  .inventory-print-note {
+    margin: 0 0 14px;
+    color: #333;
+    font-size: 12px;
+  }
+
+  .inventory-print-category {
+    break-inside: avoid;
+    margin: 0 0 14px;
+  }
+
+  .inventory-print-category h2 {
+    margin: 0 0 6px;
+    font-size: 14px;
+  }
+
+  .inventory-print-blank {
+    height: 28px;
+    min-width: 90px;
   }
 
   .report-table {

@@ -345,7 +345,10 @@ const georgianTranslations = {
   "Enter the count here": "დათვლა აქ",
   "Left the warehouse": "საწყობიდან გავიდა",
   "By recipes": "რეცეპტებით",
-  "Shelf numbers come from the inventory, so they are not entered again.": "თაროს რაოდენობა ინვენტარიზაციიდან მოდის და თავიდან აღარ იწერება.",
+  "Shelf numbers come from the inventory. Only recipe ingredients are listed, so the difference is against the recipes.": "თაროს რაოდენობა ინვენტარიზაციიდან მოდის. აქ მხოლოდ რეცეპტის ინგრედიენტებია, რომ სხვაობა რეცეპტებით ჩანდეს.",
+  "Print blank sheet": "ცარიელი ფურცლის ბეჭდვა",
+  "Inventory sheet": "ინვენტარიზაციის ფურცელი",
+  "Write the count in the empty column. Enter the numbers in the app afterwards.": "რაოდენობა ჩაწერეთ ცარიელ სვეტში, შემდეგ შეიტანეთ პროგრამაში.",
   "Nothing has left the warehouse, and the recipes show no usage yet.": "საწყობიდან არაფერი გასულა და რეცეპტებითაც ხარჯი ჯერ არ ჩანს.",
   "Stock already matches this inventory. This table compares the warehouse with the recipes and does not change stock again.": "ნაშთი უკვე ემთხვევა ამ ინვენტარიზაციას. ცხრილი ადარებს საწყობს და რეცეპტებს და ნაშთს თავიდან არ ცვლის.",
   "These shelf numbers are the inventory draft. Confirming writes them once.": "ეს რაოდენობა ინვენტარიზაციის დრაფტია. დადასტურება ერთხელ ჩაწერს.",
@@ -2089,12 +2092,57 @@ function renderInventory() {
           </table>
         </div>
         <div class="panel-footer">
+          <button class="ghost-button" type="button" id="inventory-print">${icon("printer")}Print blank sheet</button>
           <button class="ghost-button" type="button" id="inventory-save-draft">${icon("file")}Save draft</button>
           <button class="ghost-button" type="button" id="inventory-clear-draft">${icon("x")}Clear draft</button>
           <button class="primary-button" type="submit">${icon("check")}Confirm inventory</button>
         </div>
+        ${inventoryPrintSheet(activeProducts, draft.date || today())}
       </form>
     </article>
+  `;
+}
+
+function inventoryPrintSheet(products, date) {
+  const groups = [];
+  products.forEach((product) => {
+    const last = groups[groups.length - 1];
+    if (!last || last.category !== product.category) groups.push({ category: product.category, products: [product] });
+    else last.products.push(product);
+  });
+
+  return `
+    <div class="inventory-print-sheet">
+      <div class="print-heading">
+        <p>Marseille Restaurant</p>
+        <h2>Inventory sheet</h2>
+        <span>${formatDate(date)}</span>
+      </div>
+      <p class="inventory-print-note">Write the count in the empty column. Enter the numbers in the app afterwards.</p>
+      ${groups.map((group) => `
+        <section class="inventory-print-category">
+          <h2>${group.category}</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Product</th>
+                <th class="numeric">Quantity</th>
+                <th>Unit</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${group.products.map((product) => `
+                <tr>
+                  <td>${product.name}</td>
+                  <td class="inventory-print-blank"></td>
+                  <td>${product.unit}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </section>
+      `).join("")}
+    </div>
   `;
 }
 
@@ -2660,9 +2708,18 @@ function warehouseUsageFor(productId, source) {
   return roundStock(count.systemStock - count.actual);
 }
 
+function recipeIngredientIds() {
+  const ids = new Set();
+  state.recipes.forEach((recipe) => {
+    recipeIngredientRows(recipe).forEach((ingredient) => ids.add(ingredient.productId));
+  });
+  return ids;
+}
+
 function monthlyComparisonRows(summary, source) {
+  const ingredientIds = recipeIngredientIds();
   const rows = state.products
-    .filter((product) => product.active)
+    .filter((product) => product.active && ingredientIds.has(product.id))
     .map((product) => {
       const warehouse = warehouseUsageFor(product.id, source);
       const recipes = roundStock(summary.consumption.get(product.id) || 0);
@@ -2875,7 +2932,7 @@ function renderReconciliation() {
             <p class="eyebrow">Step 2</p>
             <h3>${usesInventory ? "Warehouse and recipes" : "Physical count"}</h3>
             <p class="section-description">${usesInventory
-              ? "Shelf numbers come from the inventory, so they are not entered again."
+              ? "Shelf numbers come from the inventory. Only recipe ingredients are listed, so the difference is against the recipes."
               : "Expected closing includes current stock movements and the menu items added above. Enter the real shelf count for every product."}</p>
           </div>
             <div class="reconciliation-date-row">
@@ -3606,6 +3663,9 @@ function bindInventory() {
   };
 
   form.querySelectorAll("input").forEach((input) => input.addEventListener("input", recalculate));
+  form.querySelector("#inventory-print")?.addEventListener("click", () => {
+    window.print();
+  });
   form.querySelector("#inventory-save-draft").addEventListener("click", () => {
     state.inventoryDraft = collectInventoryDraft(form);
     saveState("Inventory draft saved.");
